@@ -152,10 +152,12 @@ namespace Nuit {
     let ambianceMs = 0
     let aAppuyeMs = 0
     let bAppuyeMs = 0
-    // 12 salles de 300 carreaux ; des tampons de 16 bits partagés évitent des milliers de nombres séparés.
+    // 12 salles de 300 carreaux ; des tampons partagés évitent des milliers de nombres séparés.
     // Un numéro de case compte les carreaux de toute la mine : salle × 300 + ligne × 20 + colonne.
+    // file contient des numéros de case jusqu'à 3599 (deux octets chacun). Une distance ne dépasse jamais 13, car
+    // personne n'entend à plus de 12 carreaux : un octet suffit.
     let file = control.createBuffer(7200)
-    let distances = control.createBuffer(7200)
+    let distances = control.createBuffer(3600)
     let distancesChemin = control.createBuffer(600)
     let fileChemin = control.createBuffer(600)
     let numeroCaseChemin = -1
@@ -288,20 +290,20 @@ namespace Nuit {
         distances.fill(0)
         let caseDepart=9+7*20,positionLecture=0,positionEcriture=1
         file.setNumber(NumberFormat.UInt16LE,0,caseDepart)
-        distances.setNumber(NumberFormat.UInt16LE,caseDepart*2,1)
+        distances.setUint8(caseDepart,1)
         while(positionLecture<positionEcriture) {
             let numeroCase=file.getNumber(NumberFormat.UInt16LE,positionLecture++*2)
             for(let direction=0;direction<4;direction++) {
                 let caseVoisine=voisin(numeroCase,direction)
-                if(caseVoisine>=0 && distances.getNumber(NumberFormat.UInt16LE,caseVoisine*2)==0) {
-                    distances.setNumber(NumberFormat.UInt16LE,caseVoisine*2,1)
+                if(caseVoisine>=0 && distances.getUint8(caseVoisine)==0) {
+                    distances.setUint8(caseVoisine,1)
                     file.setNumber(NumberFormat.UInt16LE,positionEcriture++*2,caseVoisine)
                 }
             }
         }
         for(let numeroSalle=0;numeroSalle<12;numeroSalle++)for(let numeroCarreau=0;numeroCarreau<300;numeroCarreau++) {
             if(salles[numeroSalle].carreaux.getUint8(numeroCarreau)!=1
-                && distances.getNumber(NumberFormat.UInt16LE,(numeroSalle*300+numeroCarreau)*2)==0)
+                && distances.getUint8(numeroSalle*300+numeroCarreau)==0)
                 return false
         }
         let sallesFusibles=control.createBuffer(12),fusibles=0,batteries=0
@@ -407,16 +409,16 @@ namespace Nuit {
         let caseArrivee = autreSalle*300+Math.floor(autreY/8)*20+Math.floor(autreX/8)
         distances.fill(0)
         let positionLecture=0,positionEcriture=1; file.setNumber(NumberFormat.UInt16LE,0,caseDepart)
-        distances.setNumber(NumberFormat.UInt16LE,caseDepart*2,1)
+        distances.setUint8(caseDepart,1)
         while (positionLecture<positionEcriture) {
             let numeroCase=file.getNumber(NumberFormat.UInt16LE,positionLecture++*2),
-                valeur=distances.getNumber(NumberFormat.UInt16LE,numeroCase*2)
+                valeur=distances.getUint8(numeroCase)
             if (numeroCase==caseArrivee) return valeur-1
             if (valeur>limite) continue
             for (let direction=0;direction<4;direction++) {
                 let suivante=voisin(numeroCase,direction)
-                if (suivante>=0 && distances.getNumber(NumberFormat.UInt16LE,suivante*2)==0) {
-                    distances.setNumber(NumberFormat.UInt16LE,suivante*2,valeur+1)
+                if (suivante>=0 && distances.getUint8(suivante)==0) {
+                    distances.setUint8(suivante,valeur+1)
                     file.setNumber(NumberFormat.UInt16LE,positionEcriture++*2,suivante)
                 }
             }

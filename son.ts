@@ -37,6 +37,50 @@ namespace NuitSon {
     let pasMetalCourse: Buffer
     let accordGrave: Buffer
     let accordAigu: Buffer
+    // Les sons que le mixeur a reçus et qui jouent peut-être encore, avec l'heure (control.millis()) où
+    // chacun se termine.
+    let sonsEnCours: Buffer[] = []
+    let finsSonsMs: number[] = []
+    // Numéro du nettoyage de la mémoire où le frein d'urgence a servi pour la dernière fois.
+    let dernierNettoyageFrein = 0
+
+    // Arrête tout le mixeur. Seul le frein d'urgence dans envoyer peut le faire (et le simulateur) : juste après, le
+    // mixeur n'a rien à jouer et donne un bloc vide à la sortie du son. Celle-ci peut alors rester bloquée jusqu'au
+    // prochain redémarrage, chaque nouveau son reste en mémoire, et quand elle est pleine, le jeu plante.
+    //% shim=music::stopPlaying
+    function arreterMixeur(): void { }
+
+    // Bilan de la mémoire de la console : nombre de nettoyages (octet 0), taille (octet 8) et octets libres (octet 12).
+    // Dans le simulateur, il n'y a pas de bilan (null).
+    //% shim=pxt::getGCStats
+    function bilanMemoire(): Buffer { return null }
+
+    // Oublie les sons terminés, pour que leur mémoire soit de nouveau libre.
+    function oublierAnciens(instantMs: number) {
+        for (let i = sonsEnCours.length - 1; i >= 0; i--) if (finsSonsMs[i] <= instantMs) {
+            sonsEnCours.removeAt(i)
+            finsSonsMs.removeAt(i)
+        }
+    }
+    // Donne un son au mixeur. Le mixeur le lit pendant qu'il joue, et arreter() écrit dedans : un son qui resservira
+    // doit être envoyé en copie (slice). Frein d'urgence : quand moins de 1/8 de la mémoire est libre, tous les anciens
+    // sons sont jetés (au plus une fois par nettoyage de la mémoire).
+    function envoyer(son: Buffer) {
+        let instantMs = control.millis()
+        oublierAnciens(instantMs)
+        let bilan = bilanMemoire()
+        if (bilan && bilan.getNumber(NumberFormat.UInt32LE, 12) * 8
+            < bilan.getNumber(NumberFormat.UInt32LE, 8)) {
+            let nettoyage = bilan.getNumber(NumberFormat.UInt32LE, 0)
+            if (nettoyage != dernierNettoyageFrein) { dernierNettoyageFrein = nettoyage; arreterMixeur() }
+        }
+        let finMs = instantMs + 50
+        for (let decalage = 0; decalage < son.length; decalage += 12)
+            finMs += son.getNumber(NumberFormat.UInt16LE, decalage + 4)
+        sonsEnCours.push(son)
+        finsSonsMs.push(finMs)
+        music.playInstructions(0, son)
+    }
 
     function ecrireSegment(tampon: Buffer, decalage: number, onde: number, dureeMs: number,
         deHz: number, versHz: number, deVolume: number, versVolume: number) {
@@ -225,14 +269,14 @@ namespace NuitSon {
         if (instantMs >= prochaineAmbianceMs) {
             let genreSalle = Nuit.salles[Nuit.salle].genre
             let numero = (genreSalle + numeroAmbiance++) % ambiances.length
-            music.playInstructions(0, ambiances[numero])
+            envoyer(ambiances[numero].slice(0))
             prochaineAmbianceMs = instantMs + 7200 + (genreSalle % 3) * 900
         }
         // Brummi fredonne son motif quand il est près ; plus vite quand il suit le personnage.
         if (Nuit.distanceBip <= 12 && Nuit.brummi.comportement != Nuit.Comportement.Borne
             && instantMs >= prochainBourdonMs) {
             let empresse = Nuit.brummi.comportement == Nuit.Comportement.Suivre
-            music.playInstructions(0, bourdon[empresse ? 1 : 0])
+            envoyer(bourdon[empresse ? 1 : 0].slice(0))
             prochainBourdonMs = instantMs + (empresse ? 2100 : 4200)
         }
     }
@@ -296,8 +340,19 @@ namespace NuitSon {
         // La musique est construite partie par partie pendant l'intro.
     }
 
+    // Rend muets tous les sons en cours sans arrêter le mixeur : l'onde 0 est le silence, et avec une durée de 1 ms les
+    // étapes suivantes sont tout de suite finies. Le simulateur joue une copie du son ; là (pas de bilan de mémoire),
+    // on arrête le mixeur.
     function arreter() {
-        music.stopAllSounds()
+        if (!bilanMemoire()) arreterMixeur()
+        while (sonsEnCours.length > 0) {
+            let son = sonsEnCours.pop()
+            finsSonsMs.pop()
+            for (let decalage = 0; decalage < son.length; decalage += 12) {
+                son.setUint8(decalage, 0)
+                son.setNumber(NumberFormat.UInt16LE, decalage + 4, 1)
+            }
+        }
         occupeJusquaMs = 0; priorite = 0
     }
     function jouer(numero: number, nouvellePriorite: number, instantMs: number) {
@@ -312,14 +367,15 @@ namespace NuitSon {
             if(sol==3) tampon=numero==11 ? pasEauCourse : pasEau
             if(sol==2) tampon=numero==11 ? pasMetalCourse : pasMetal
         }
-        music.playInstructions(0, tampon)
+        envoyer(tampon.slice(0))
         if(numero==24) {
-            music.playInstructions(0,accordGrave)
-            music.playInstructions(0,accordAigu)
+            envoyer(accordGrave.slice(0))
+            envoyer(accordAigu.slice(0))
         }
         occupeJusquaMs = instantMs + ((numero==11 || numero==20) ? 190 : dureesMs[numero]); priorite = nouvellePriorite
     }
     export function actualiser(instantMs: number) {
+        oublierAnciens(control.millis())
         let dernierAgeMs = agePrecedentMs
         let etatAChange = etatPrecedent != Nuit.etat || Nuit.ageMs < dernierAgeMs
         etatPrecedent = Nuit.etat; agePrecedentMs = Nuit.ageMs
@@ -346,8 +402,9 @@ namespace NuitSon {
                 let numeroRepere=numeroMusique++
                 if(Nuit.ageMs-momentsMusiqueMs[numeroRepere]<150) {
                     if(partiePrete!=numeroRepere) composer(numeroRepere)
-                    // Le mixeur garde chaque tampon pendant qu'il joue ; musique peut déjà passer à la partie suivante.
-                    for(let voix=0;voix<5;voix++) music.playInstructions(0,musique[voix])
+                    // Le mixeur garde chaque tampon tant qu'il joue ; musique passe à la section suivante, donc pas
+                    // besoin de copie.
+                    for(let voix=0;voix<5;voix++) envoyer(musique[voix])
                     musique=[]; partiePrete=-1
                 }
             }
